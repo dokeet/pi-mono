@@ -319,12 +319,12 @@ export class SlackBot {
 				return;
 			}
 
-			// SYNC: Check if busy
-			if (this.handler.isRunning(e.channel)) {
-				this.postMessage(e.channel, "_Already working. Say `@mom stop` to cancel._");
-			} else {
-				this.getQueue(e.channel).enqueue(() => this.handler.handleEvent(slackEvent, this));
+			// Always enqueue — ChannelQueue processes sequentially
+			const queue = this.getQueue(e.channel);
+			if (this.handler.isRunning(e.channel) || queue.size() > 0) {
+				this.postMessage(e.channel, `_Queued (${queue.size() + 1} pending). Say \`@mom stop\` to cancel current._`);
 			}
+			queue.enqueue(() => this.handler.handleEvent(slackEvent, this));
 
 			ack();
 		});
@@ -398,11 +398,11 @@ export class SlackBot {
 					return;
 				}
 
-				if (this.handler.isRunning(e.channel)) {
-					this.postMessage(e.channel, "_Already working. Say `stop` to cancel._");
-				} else {
-					this.getQueue(e.channel).enqueue(() => this.handler.handleEvent(slackEvent, this));
+				const queue = this.getQueue(e.channel);
+				if (this.handler.isRunning(e.channel) || queue.size() > 0) {
+					this.postMessage(e.channel, `_Queued (${queue.size() + 1} pending). Say \`stop\` to cancel current._`);
 				}
+				queue.enqueue(() => this.handler.handleEvent(slackEvent, this));
 			}
 
 			ack();

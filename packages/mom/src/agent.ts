@@ -13,6 +13,7 @@ import {
 	type Skill,
 } from "@mariozechner/pi-coding-agent";
 import { existsSync, readFileSync } from "fs";
+import { readImageAsBase64 } from "./image.js";
 import { mkdir, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
@@ -756,7 +757,7 @@ function createRunner(sandboxConfig: SandboxConfig, channelId: string, channelDi
 						imageAttachments.push({
 							type: "image",
 							mimeType,
-							data: readFileSync(fullPath).toString("base64"),
+							data: await readImageAsBase64(fullPath),
 						});
 					} catch {
 						nonImagePaths.push(fullPath);
