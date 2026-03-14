@@ -174,6 +174,9 @@ export class InteractiveMode {
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
+	private toolUpdateRenderTimer: ReturnType<typeof setTimeout> | null = null;
+	private lastToolUpdateRender = 0;
+	private static readonly TOOL_UPDATE_RENDER_INTERVAL = 150;
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -2145,6 +2148,7 @@ export class InteractiveMode {
 						undefined,
 						this.hideThinkingBlock,
 						this.getMarkdownThemeWithSettings(),
+						() => this.ui.requestRender(),
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -2198,6 +2202,7 @@ export class InteractiveMode {
 								: "Operation aborted";
 						this.streamingMessage.errorMessage = errorMessage;
 					}
+					this.streamingComponent.finalize();
 					this.streamingComponent.updateContent(this.streamingMessage);
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
@@ -2247,7 +2252,18 @@ export class InteractiveMode {
 				const component = this.pendingTools.get(event.toolCallId);
 				if (component) {
 					component.updateResult({ ...event.partialResult, isError: false }, true);
-					this.ui.requestRender();
+					const now = Date.now();
+					const elapsed = now - this.lastToolUpdateRender;
+					if (elapsed >= InteractiveMode.TOOL_UPDATE_RENDER_INTERVAL) {
+						this.lastToolUpdateRender = now;
+						this.ui.requestRender();
+					} else if (!this.toolUpdateRenderTimer) {
+						this.toolUpdateRenderTimer = setTimeout(() => {
+							this.toolUpdateRenderTimer = null;
+							this.lastToolUpdateRender = Date.now();
+							this.ui.requestRender();
+						}, InteractiveMode.TOOL_UPDATE_RENDER_INTERVAL - elapsed);
+					}
 				}
 				break;
 			}
@@ -2257,6 +2273,11 @@ export class InteractiveMode {
 				if (component) {
 					component.updateResult({ ...event.result, isError: event.isError });
 					this.pendingTools.delete(event.toolCallId);
+					if (this.toolUpdateRenderTimer) {
+						clearTimeout(this.toolUpdateRenderTimer);
+						this.toolUpdateRenderTimer = null;
+					}
+					this.lastToolUpdateRender = Date.now();
 					this.ui.requestRender();
 				}
 				break;

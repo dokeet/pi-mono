@@ -96,6 +96,9 @@ export class ToolExecutionComponent extends Container {
 		isError: boolean;
 		details?: any;
 	};
+	private lastCallComponent?: ReturnType<NonNullable<ToolDefinition["renderCall"]>>;
+	private lastResultComponent?: ReturnType<NonNullable<ToolDefinition["renderResult"]>>;
+	private lastResultDetails?: any;
 	// Cached edit diff preview (computed when args arrive, before tool executes)
 	private editDiffPreview?: EditDiffResult | EditDiffError;
 	private editDiffArgsKey?: string; // Track which args the preview is for
@@ -398,56 +401,78 @@ export class ToolExecutionComponent extends Container {
 				this.contentText.setText(this.formatToolExecution());
 			}
 		} else if (this.toolDefinition) {
-			// Custom tools use Box for flexible component rendering
 			this.contentBox.setBgFn(bgFn);
-			this.contentBox.clear();
 
-			// Render call component
-			if (this.toolDefinition.renderCall) {
-				try {
-					const callComponent = this.toolDefinition.renderCall(this.args, theme);
-					if (callComponent !== undefined) {
-						this.contentBox.addChild(callComponent);
+			// Render call component (only rebuild when needed)
+			if (!this.lastCallComponent) {
+				if (this.toolDefinition.renderCall) {
+					try {
+						const callComponent = this.toolDefinition.renderCall(this.args, theme);
+						if (callComponent !== undefined) {
+							this.lastCallComponent = callComponent;
+							this.contentBox.addChild(callComponent);
+							customRendererHasContent = true;
+						}
+					} catch {
+						const fallback = new Text(theme.fg("toolTitle", theme.bold(this.toolName)), 0, 0);
+						this.lastCallComponent = fallback;
+						this.contentBox.addChild(fallback);
 						customRendererHasContent = true;
 					}
-				} catch {
-					// Fall back to default on error
-					this.contentBox.addChild(new Text(theme.fg("toolTitle", theme.bold(this.toolName)), 0, 0));
+				} else {
+					const fallback = new Text(theme.fg("toolTitle", theme.bold(this.toolName)), 0, 0);
+					this.lastCallComponent = fallback;
+					this.contentBox.addChild(fallback);
 					customRendererHasContent = true;
 				}
 			} else {
-				// No custom renderCall, show tool name
-				this.contentBox.addChild(new Text(theme.fg("toolTitle", theme.bold(this.toolName)), 0, 0));
 				customRendererHasContent = true;
 			}
 
-			// Render result component if we have a result
-			if (this.result && this.toolDefinition.renderResult) {
-				try {
-					const resultComponent = this.toolDefinition.renderResult(
-						{ content: this.result.content as any, details: this.result.details },
-						{ expanded: this.expanded, isPartial: this.isPartial },
-						theme,
-					);
-					if (resultComponent !== undefined) {
-						this.contentBox.addChild(resultComponent);
-						customRendererHasContent = true;
+			// Render result component — skip rebuild if details reference hasn't changed
+			const resultDetails = this.result?.details;
+			const needsResultRebuild = this.result && resultDetails !== this.lastResultDetails;
+
+			if (needsResultRebuild) {
+				// Remove old result component if present
+				if (this.lastResultComponent) {
+					this.contentBox.removeChild(this.lastResultComponent);
+					this.lastResultComponent = undefined;
+				}
+				this.lastResultDetails = resultDetails;
+
+				if (this.toolDefinition.renderResult) {
+					try {
+						const resultComponent = this.toolDefinition.renderResult(
+							{ content: this.result!.content as any, details: resultDetails },
+							{ expanded: this.expanded, isPartial: this.isPartial },
+							theme,
+						);
+						if (resultComponent !== undefined) {
+							this.lastResultComponent = resultComponent;
+							this.contentBox.addChild(resultComponent);
+							customRendererHasContent = true;
+						}
+					} catch {
+						const output = this.getTextOutput();
+						if (output) {
+							const fallback = new Text(theme.fg("toolOutput", output), 0, 0);
+							this.lastResultComponent = fallback;
+							this.contentBox.addChild(fallback);
+							customRendererHasContent = true;
+						}
 					}
-				} catch {
-					// Fall back to showing raw output on error
+				} else {
 					const output = this.getTextOutput();
 					if (output) {
-						this.contentBox.addChild(new Text(theme.fg("toolOutput", output), 0, 0));
+						const fallback = new Text(theme.fg("toolOutput", output), 0, 0);
+						this.lastResultComponent = fallback;
+						this.contentBox.addChild(fallback);
 						customRendererHasContent = true;
 					}
 				}
-			} else if (this.result) {
-				// Has result but no custom renderResult
-				const output = this.getTextOutput();
-				if (output) {
-					this.contentBox.addChild(new Text(theme.fg("toolOutput", output), 0, 0));
-					customRendererHasContent = true;
-				}
+			} else if (this.lastResultComponent) {
+				customRendererHasContent = true;
 			}
 		} else {
 			// Unknown tool with no registered definition - show generic fallback

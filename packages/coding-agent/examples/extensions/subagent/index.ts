@@ -26,7 +26,7 @@ import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
-const COLLAPSED_ITEM_COUNT = 10;
+const COLLAPSED_TOOL_COUNT = 6;
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -121,10 +121,36 @@ function formatToolCall(
 				themeFg("dim", ` in ${shortenPath(rawPath)}`)
 			);
 		}
+		case "subagent": {
+			if (args.tasks && Array.isArray(args.tasks)) {
+				const agents = Array.from(new Set((args.tasks as any[]).map((t) => t.agent).filter(Boolean)));
+				return (
+					themeFg("muted", "subagent ") +
+					themeFg("accent", `parallel (${args.tasks.length})`) +
+					(agents.length > 0 ? themeFg("dim", ` ${agents.join(", ")}`) : "")
+				);
+			}
+			if (args.chain && Array.isArray(args.chain)) {
+				return themeFg("muted", "subagent ") + themeFg("accent", `chain (${args.chain.length} steps)`);
+			}
+			const agent = (args.agent as string) || "...";
+			const task = (args.task as string) || "";
+			const preview = task.length > 40 ? `${task.slice(0, 40)}...` : task;
+			return (
+				themeFg("muted", "subagent ") + themeFg("accent", agent) + (preview ? themeFg("dim", ` "${preview}"`) : "")
+			);
+		}
 		default: {
-			const argsStr = JSON.stringify(args);
-			const preview = argsStr.length > 50 ? `${argsStr.slice(0, 50)}...` : argsStr;
-			return themeFg("accent", toolName) + themeFg("dim", ` ${preview}`);
+			const interesting: string[] = [];
+			for (const [key, val] of Object.entries(args)) {
+				if (typeof val === "string" && val.length > 0) {
+					const short = val.length > 30 ? `${val.slice(0, 30)}...` : val;
+					interesting.push(`${key}=${short}`);
+					if (interesting.length >= 2) break;
+				}
+			}
+			const summary = interesting.length > 0 ? interesting.join(" ") : JSON.stringify(args).slice(0, 40);
+			return themeFg("accent", toolName) + themeFg("dim", ` ${summary}`);
 		}
 	}
 }
@@ -647,15 +673,12 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		renderCall(args, theme) {
-			const scope: AgentScope = args.agentScope ?? "user";
 			if (args.chain && args.chain.length > 0) {
 				let text =
 					theme.fg("toolTitle", theme.bold("subagent ")) +
-					theme.fg("accent", `chain (${args.chain.length} steps)`) +
-					theme.fg("muted", ` [${scope}]`);
+					theme.fg("accent", `chain (${args.chain.length} steps)`);
 				for (let i = 0; i < Math.min(args.chain.length, 3); i++) {
 					const step = args.chain[i];
-					// Clean up {previous} placeholder for display
 					const cleanTask = step.task.replace(/\{previous\}/g, "").trim();
 					const preview = cleanTask.length > 40 ? `${cleanTask.slice(0, 40)}...` : cleanTask;
 					text +=
@@ -665,28 +688,25 @@ export default function (pi: ExtensionAPI) {
 						theme.fg("accent", step.agent) +
 						theme.fg("dim", ` ${preview}`);
 				}
-				if (args.chain.length > 3) text += `\n  ${theme.fg("muted", `... +${args.chain.length - 3} more`)}`;
+				if (args.chain.length > 3) text += `\n  ${theme.fg("muted", `+${args.chain.length - 3} more`)}`;
 				return new Text(text, 0, 0);
 			}
 			if (args.tasks && args.tasks.length > 0) {
 				let text =
 					theme.fg("toolTitle", theme.bold("subagent ")) +
-					theme.fg("accent", `parallel (${args.tasks.length} tasks)`) +
-					theme.fg("muted", ` [${scope}]`);
+					theme.fg("accent", `parallel (${args.tasks.length} tasks)`);
 				for (const t of args.tasks.slice(0, 3)) {
 					const preview = t.task.length > 40 ? `${t.task.slice(0, 40)}...` : t.task;
 					text += `\n  ${theme.fg("accent", t.agent)}${theme.fg("dim", ` ${preview}`)}`;
 				}
-				if (args.tasks.length > 3) text += `\n  ${theme.fg("muted", `... +${args.tasks.length - 3} more`)}`;
+				if (args.tasks.length > 3) text += `\n  ${theme.fg("muted", `+${args.tasks.length - 3} more`)}`;
 				return new Text(text, 0, 0);
 			}
 			const agentName = args.agent || "...";
-			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
-			let text =
-				theme.fg("toolTitle", theme.bold("subagent ")) +
-				theme.fg("accent", agentName) +
-				theme.fg("muted", ` [${scope}]`);
-			text += `\n  ${theme.fg("dim", preview)}`;
+			const task = args.task || "";
+			const preview = task.length > 50 ? `${task.slice(0, 50)}...` : task;
+			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName);
+			if (preview) text += theme.fg("dim", `  ${preview}`);
 			return new Text(text, 0, 0);
 		},
 
@@ -699,7 +719,19 @@ export default function (pi: ExtensionAPI) {
 
 			const mdTheme = getMarkdownTheme();
 
-			const renderDisplayItems = (items: DisplayItem[], limit?: number) => {
+			const renderToolCalls = (items: DisplayItem[], limit: number) => {
+				const toolCalls = items.filter((i) => i.type === "toolCall");
+				const toShow = toolCalls.slice(-limit);
+				const skipped = toolCalls.length - toShow.length;
+				let text = "";
+				if (skipped > 0) text += theme.fg("muted", `... ${skipped} earlier calls\n`);
+				for (const item of toShow) {
+					text += `${theme.fg("muted", "→ ")}${formatToolCall(item.name, item.args as Record<string, unknown>, theme.fg.bind(theme))}\n`;
+				}
+				return text.trimEnd();
+			};
+
+			const _renderDisplayItems = (items: DisplayItem[], limit?: number) => {
 				const toShow = limit ? items.slice(-limit) : items;
 				const skipped = limit && items.length > limit ? items.length - limit : 0;
 				let text = "";
@@ -709,7 +741,7 @@ export default function (pi: ExtensionAPI) {
 						const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
 						text += `${theme.fg("toolOutput", preview)}\n`;
 					} else {
-						text += `${theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme))}\n`;
+						text += `${theme.fg("muted", "→ ")}${formatToolCall(item.name, item.args as Record<string, unknown>, theme.fg.bind(theme))}\n`;
 					}
 				}
 				return text.trimEnd();
@@ -760,13 +792,20 @@ export default function (pi: ExtensionAPI) {
 					return container;
 				}
 
-				let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
+				let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}`;
 				if (isError && r.stopReason) text += ` ${theme.fg("error", `[${r.stopReason}]`)}`;
-				if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
-				else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
-				else {
-					text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
-					if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+				if (isError && r.errorMessage) {
+					text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
+				} else if (displayItems.length === 0) {
+					text += `\n${theme.fg("muted", "(no output)")}`;
+				} else {
+					const toolCallsText = renderToolCalls(displayItems, COLLAPSED_TOOL_COUNT);
+					if (toolCallsText) text += `\n${toolCallsText}`;
+					if (finalOutput) {
+						const firstLine = finalOutput.trim().split("\n")[0] || "";
+						const preview = firstLine.length > 80 ? `${firstLine.slice(0, 80)}...` : firstLine;
+						if (preview) text += `\n${theme.fg("toolOutput", preview)}`;
+					}
 				}
 				const usageStr = formatUsageStats(r.usage, r.model);
 				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
@@ -860,7 +899,7 @@ export default function (pi: ExtensionAPI) {
 					const displayItems = getDisplayItems(r.messages);
 					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
 					if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
-					else text += `\n${renderDisplayItems(displayItems, 5)}`;
+					else text += `\n${renderToolCalls(displayItems, 4)}`;
 				}
 				const usageStr = formatUsageStats(aggregateUsage(details.results));
 				if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
@@ -947,7 +986,7 @@ export default function (pi: ExtensionAPI) {
 					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
 					if (displayItems.length === 0)
 						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
-					else text += `\n${renderDisplayItems(displayItems, 5)}`;
+					else text += `\n${renderToolCalls(displayItems, 4)}`;
 				}
 				if (!isRunning) {
 					const usageStr = formatUsageStats(aggregateUsage(details.results));
